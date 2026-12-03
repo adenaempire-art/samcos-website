@@ -47,8 +47,7 @@ function publicHeader() {
       <div class="container">
         ${logo()}
         <nav class="nav" id="primary-navigation" aria-label="Primary navigation">
-          <a href="#">Home</a><a href="#about">About</a><a href="#membership">Membership</a><a href="#services">Services</a>
-          <a href="#solar">Solar</a><a href="#loans">Loans</a><a href="#contact">Contact</a>
+          <a href="#">Home</a><a href="#about">About</a><a href="#membership">Membership</a><a href="#services">Services</a><a href="#contact">Contact</a>
           <button class="nav-login" data-view="login">Member Login</button>
         </nav>
         <div class="header-actions">
