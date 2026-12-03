@@ -257,6 +257,7 @@ section { padding:82px 0; }
 .footer-brand p { color:#9eb1aa; font-size:13px; line-height:1.7; max-width:290px; }
 .footer h4 { color:white; margin:8px 0 16px; }
 .footer a { display:block; color:#aebdb7; font-size:13px; margin:10px 0; }
+.footer address { color:#aebdb7; font-size:13px; font-style:normal; line-height:1.6; }
 .footer-bottom { border-top:1px solid rgba(255,255,255,.08); margin-top:40px; padding-top:20px; display:flex; justify-content:space-between; color:#82978f; font-size:12px; }
 
 .modal-backdrop {

@@ -11,6 +11,7 @@ const sourceFiles = [
   "manifest.webmanifest",
   "sw.js"
 ];
+if (previewMode) sourceFiles.splice(sourceFiles.indexOf("app.js"), 0, "workflow-store.js");
 
 const outDir = path.join(__dirname, "dist");
 fs.rmSync(outDir, { recursive: true, force: true });
@@ -20,11 +21,16 @@ for (const file of sourceFiles) {
   const sourcePath = path.join(__dirname, file);
   const outputPath = path.join(outDir, file);
   if (file === "index.html" && previewMode) {
-    const html = fs.readFileSync(sourcePath, "utf8");
-    fs.writeFileSync(outputPath, html.replace(
+    let html = fs.readFileSync(sourcePath, "utf8");
+    html = html.replace(
       '    <script src="server-client.js"></script>',
       '    <script>window.SAMCOS_PREVIEW_MODE = true;</script>\n    <script src="server-client.js"></script>'
-    ));
+    );
+    html = html.replace(
+      '    <script src="app.js"></script>',
+      '    <script src="workflow-store.js"></script>\n    <script src="app.js"></script>'
+    );
+    fs.writeFileSync(outputPath, html);
   } else {
     fs.copyFileSync(sourcePath, outputPath);
   }

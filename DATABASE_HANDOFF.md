@@ -20,7 +20,7 @@ Nothing has been hosted, no PostgreSQL instance has been created, and no credent
 
 ## Public informational preview on Render
 
-The Render configuration in `render.yaml` publishes only the static website, not the Node API or a database. The preview build shows a notice that member login, applications, and financial functions are unavailable; those actions do not send requests or collect member data. Do not use this preview for onboarding or financial activity.
+The Render configuration in `render.yaml` publishes only the static website, not the Node API or a database. The preview build offers member and admin dashboard demos with synthetic data; demo actions are held in browser memory only and do not send requests or change real records. Real sign-in, membership applications, and financial activity remain unavailable. Do not use this preview for onboarding or financial activity.
 
 To publish it, first place this project in a private GitHub repository controlled by SAMCOS, then connect that repository in Render and create a Blueprint instance using `render.yaml`. The service uses Render's temporary `onrender.com` address and has automatic deploys disabled so changes are not published without an explicit deploy. Render account authorization and repository connection must be completed by an authorized SAMCOS owner; do not share access tokens in chat.
 

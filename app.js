@@ -63,7 +63,7 @@ function publicPage() {
   currentPortalSection="overview";
   app.innerHTML = `
     ${publicHeader()}
-    ${window.SAMCOS_PREVIEW_MODE ? `<div class="preview-banner form-note" role="status">Public preview only. Member login, online applications, and financial functions are not active. Sample figures and announcements may be illustrative; verify contact details before use.</div>` : ""}
+    ${window.SAMCOS_PREVIEW_MODE ? `<div class="preview-banner form-note" role="status">Public preview only. Member and admin dashboards are demo previews using synthetic data. No live accounts, member records, or financial systems are connected.</div>` : ""}
     <main>
       <section class="hero">
         <div class="container hero-grid">
@@ -166,7 +166,7 @@ function publicPage() {
           <div class="footer-brand">${logo(true)}<p>Together for Sustainable Energy and Shared Prosperity.</p></div>
           <div><h4>Cooperative</h4><a href="#about">About us</a><a href="#membership">Membership</a><a href="#services">Our services</a></div>
           <div><h4>Member services</h4><a href="#" data-view="login">Member login</a><a href="#solar">Solar programme</a><a href="#loans">Loans</a></div>
-          <div><h4>Contact</h4><a href="#">Office enquiries</a><a href="mailto:info@samcos.cooperative">info@samcos.cooperative</a><a href="#">Complaints & support</a></div>
+          <div><h4>SLPP Solar Energy Ltd.</h4><address>SF 2&amp;3, Gilgal Mall,<br>Kurudu, Nyanya Karshi-Expressway,<br>Abuja FCT<br>Visitors are welcome any day.</address><a href="https://www.slppsolarenergyltd.com" target="_blank" rel="noopener noreferrer">Official website</a><a href="mailto:info@slppsolarenergyltd.com">info@slppsolarenergyltd.com</a><a href="mailto:slppsolar@gmail.com">slppsolar@gmail.com</a><a href="tel:+2347061957953">0706 195 7953</a></div>
         </div>
         <div class="footer-bottom"><span>© 2026 SAMCOS. All rights reserved.</span><span>Privacy • Terms • Governance</span></div>
       </div>
@@ -177,7 +177,7 @@ function publicPage() {
 function loginPage() {
   currentPortalRole="";
   if (window.SAMCOS_PREVIEW_MODE) {
-    modalRoot.innerHTML = `<div class="modal-backdrop"><section class="modal" aria-labelledby="preview-login-heading"><div class="modal-header"><h3 id="preview-login-heading">Member portal in development</h3><button class="modal-close" data-action="close" aria-label="Close">×</button></div><div class="modal-body"><p>Member sign-in is not available on this public website preview.</p><button class="btn btn-primary btn-wide" data-action="close">Return to website</button></div></section></div>`;
+    modalRoot.innerHTML = `<div class="modal-backdrop"><section class="modal" aria-labelledby="preview-login-heading"><div class="modal-header"><h3 id="preview-login-heading">Preview the dashboards</h3><button class="modal-close" data-action="close" aria-label="Close">×</button></div><div class="modal-body"><p>Choose a demo dashboard to explore. These previews use synthetic sample data only; no sign-in is required and no real accounts or financial records are connected.</p><button class="btn btn-primary btn-wide" data-view="member">Preview member dashboard</button><button class="btn btn-outline btn-wide" data-view="admin" style="margin-top:12px">Preview admin dashboard</button><button class="text-button" data-action="close">Return to website</button></div></section></div>`;
     bindInteractions();
     return;
   }
@@ -283,7 +283,7 @@ function memberPage(section="overview") {
   modalRoot.innerHTML="";
   const state=workflowStore.snapshot();
   const member=state.members.find((item)=>item.id===workflowStore.DEMO_MEMBER_ID);
-  app.innerHTML=`<div class="app-shell" data-portal="member">${sidebar(true,section)}<main class="portal-main"><header class="portal-header"><h2>Good morning, ${escapeHtml(member.fullName.split(" ")[0])}</h2><div class="portal-header-actions"><span class="portal-member-number">${escapeHtml(member.memberNumber)}</span><div class="avatar">AO</div></div></header>${memberPortalContent(section,state,member)}</main></div>`;
+  app.innerHTML=`<div class="app-shell" data-portal="member">${sidebar(true,section)}<main class="portal-main"><div class="preview-banner form-note" role="status"><strong>Demo member dashboard.</strong> Sample data and actions exist only in this browser session; nothing here accesses or changes real member records.</div><header class="portal-header"><h2>Good morning, ${escapeHtml(member.fullName.split(" ")[0])}</h2><div class="portal-header-actions"><span class="portal-member-number">${escapeHtml(member.memberNumber)}</span><div class="avatar">AO</div></div></header>${memberPortalContent(section,state,member)}</main></div>`;
   bindInteractions();
 }
 
@@ -293,7 +293,7 @@ function adminPage(section="overview") {
   modalRoot.innerHTML="";
   const state=workflowStore.snapshot();
   const title={overview:"Administration overview",members:"Member management",payments:"Payment verification",savings:"Savings management",shares:"Share management",loans:"Loan management",solar:"Solar management",reports:"Financial reports",audit:"Audit log"}[section]||"Administration overview";
-  app.innerHTML=`<div class="app-shell" data-portal="admin">${sidebar(false,section)}<main class="portal-main"><header class="portal-header"><h2>${title}</h2><div class="portal-header-actions"><span class="portal-member-number">Demo staff · not authenticated</span><div class="avatar">SA</div></div></header><div class="portal-section-title"><div><span class="section-kicker">Administration · demo</span><h2>${title}</h2></div><span class="status">In-memory workflow only</span></div><div class="portal-content">${renderAdminContent(section,state)}</div></main></div>`;
+  app.innerHTML=`<div class="app-shell" data-portal="admin">${sidebar(false,section)}<main class="portal-main"><div class="preview-banner form-note" role="status"><strong>Demo admin dashboard.</strong> Sample data and actions exist only in this browser session; this is not authenticated and cannot affect real records.</div><header class="portal-header"><h2>${title}</h2><div class="portal-header-actions"><span class="portal-member-number">Demo staff · not authenticated</span><div class="avatar">SA</div></div></header><div class="portal-section-title"><div><span class="section-kicker">Administration · demo</span><h2>${title}</h2></div><span class="status">In-memory workflow only</span></div><div class="portal-content">${renderAdminContent(section,state)}</div></main></div>`;
   bindInteractions();
 }
 
