@@ -1,0 +1,56 @@
+services:
+  db:
+    build:
+      context: .
+      dockerfile: db/Dockerfile
+    environment:
+      POSTGRES_DB: samcos
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a unique local POSTGRES_PASSWORD in .env}
+      DATABASE_OWNER_PASSWORD: ${DATABASE_OWNER_PASSWORD:?Set DATABASE_OWNER_PASSWORD in .env}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}
+    volumes:
+      - samcos_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d samcos"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  app:
+    build: .
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      APP_ORIGIN: ${APP_ORIGIN:?Set APP_ORIGIN in .env}
+      DATABASE_URL: postgres://samcos_app:${POSTGRES_APP_PASSWORD}@db:5432/samcos
+      DATABASE_SSL: "false"
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-true}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-8}
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?Set a base64-encoded 32-byte key in .env}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+    restart: unless-stopped
+
+  migrate:
+    build: .
+    profiles: ["migrate"]
+    environment:
+      NODE_ENV: production
+      APP_ORIGIN: ${APP_ORIGIN:?Set APP_ORIGIN in .env}
+      DATABASE_URL: postgres://samcos_owner:${DATABASE_OWNER_PASSWORD}@db:5432/samcos
+      DATABASE_SSL: "false"
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-true}
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?Set a base64-encoded 32-byte key in .env}
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["npm", "run", "migrate"]
+
+volumes:
+  samcos_pgdata:

@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+
+: "${DATABASE_OWNER_PASSWORD:?DATABASE_OWNER_PASSWORD must be set}"
+: "${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set}"
+
+psql --set=ON_ERROR_STOP=1 \
+  --username "$POSTGRES_USER" \
+  --dbname "$POSTGRES_DB" \
+  --set=owner_password="$DATABASE_OWNER_PASSWORD" \
+  --set=app_password="$POSTGRES_APP_PASSWORD" <<'SQL'
+SELECT format('CREATE ROLE samcos_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD %L', :'owner_password') \gexec
+SELECT format('CREATE ROLE samcos_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD %L', :'app_password') \gexec
+ALTER DATABASE samcos OWNER TO samcos_owner;
+ALTER SCHEMA public OWNER TO samcos_owner;
+GRANT CONNECT ON DATABASE samcos TO samcos_app;
+GRANT USAGE ON SCHEMA public TO samcos_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE samcos_owner IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO samcos_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE samcos_owner IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO samcos_app;
+SQL
