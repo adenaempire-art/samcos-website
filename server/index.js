@@ -884,7 +884,7 @@ app.use((error, req, res, next) => {
 });
 
 if (require.main === module) {
-  const server = app.listen(config.port, () => console.log(`SAMCOS API listening on port ${config.port}`));
+  const server = app.listen(config.port, "0.0.0.0", () => console.log(`SAMCOS API listening on port ${config.port}`));
   const shutdown = () => server.close(async () => { await pool.end(); process.exit(0); });
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
