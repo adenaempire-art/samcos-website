@@ -7,6 +7,7 @@ const sourceFiles = [
   "styles.css",
   "server-client.js",
   "server-portal.js",
+  "server-staff-admin.js",
   "app.js",
   "manifest.webmanifest",
   "sw.js"

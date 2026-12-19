@@ -7,9 +7,33 @@ const OTPAuth = require("otpauth");
 const { readConfig } = require("./config");
 const { pool, transaction } = require("./db");
 const { randomToken, tokenHash, encryptSecret, decryptSecret, safeEqual, toNairaDecimal } = require("./security");
+const { getPortalAccess } = require("./authorization");
+const {
+  completeChallenge,
+  ensureInitialPendingContacts,
+  getRecoveryReadiness,
+  resendInitialChallenges
+} = require("./recovery-contacts");
+const { completePasswordRecovery, requestPasswordRecovery } = require("./password-recovery");
+const { createApiTransitionGate } = require("./api-transition-gate");
+const { createSupabaseRuntime } = require("./supabase-runtime");
+const { createMembershipRegistrationHandler } = require("./membership-registration");
+const { createSupabasePortalHandler } = require("./supabase-portal");
+const {
+  createStaffDirectoryHandler,
+  createStaffInvitationHandler,
+  createStaffRoleAssignmentHandler,
+  createStaffRoleRevocationHandler,
+  createStaffAccountStatusHandler,
+  createStaffAuditHandler
+} = require("./supabase-staff-admin");
+const { createMembershipQueueHandler, createMembershipDecisionHandler } = require("./supabase-membership-admin");
+const { createSupabaseMfaHandlers } = require("./supabase-mfa");
 
 const config = readConfig();
+const supabaseRuntime = createSupabaseRuntime(config);
 const app = express();
+app.locals.supabaseRuntime = supabaseRuntime;
 app.disable("x-powered-by");
 if (config.trustProxy) app.set("trust proxy", 1);
 app.use(helmet({
@@ -92,8 +116,53 @@ function csrf(req, res, next) {
   }
 }
 
+function verifySupabaseAccessToken(authHeader, jwtSecret) {
+  if (!authHeader || !authHeader.startsWith("Bearer ") || !jwtSecret) return null;
+  const token = authHeader.slice(7);
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, signatureB64] = parts;
+  try {
+    const crypto = require("node:crypto");
+    const expectedSignature = crypto
+      .createHmac("sha256", jwtSecret)
+      .update(`${headerB64}.${payloadB64}`)
+      .digest("base64url");
+    if (!crypto.timingSafeEqual(Buffer.from(signatureB64), Buffer.from(expectedSignature))) {
+      return null;
+    }
+    const payload = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+    if (payload.exp && Date.now() >= payload.exp * 1000) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
 async function authenticate(req, res, next) {
   try {
+    const authHeader = req.headers.authorization;
+    const supabasePayload = verifySupabaseAccessToken(authHeader, config.supabaseJwtSecret);
+    if (supabasePayload) {
+      const email = supabasePayload.email;
+      const sub = supabasePayload.sub;
+      if (!email && !sub) throw fail(401, "Invalid token identity.");
+      const result = await pool.query(
+        `SELECT u.id AS user_id, u.email, u.status, u.mfa_enabled_at,
+                array_agg(r.name) FILTER (WHERE r.name IS NOT NULL) AS roles
+           FROM users u
+           LEFT JOIN user_roles ur ON ur.user_id=u.id LEFT JOIN roles r ON r.id=ur.role_id
+          WHERE lower(u.email)=lower($1) OR u.id::text=$2 GROUP BY u.id, u.email, u.status, u.mfa_enabled_at`,
+        [email || "", sub || ""]
+      );
+      if (!result.rowCount || result.rows[0].status !== "active") throw fail(401, "User account not found or inactive.");
+      req.auth = result.rows[0];
+      req.auth.roles = req.auth.roles || [];
+      req.auth.mfa_verified = false;
+      req.sessionTokenHash = null;
+      return next();
+    }
+
     const token = parseCookies(req.headers.cookie)[sessionCookie];
     if (!token) throw fail(401, "Please sign in.");
     const result = await pool.query(
@@ -119,16 +188,11 @@ async function authenticate(req, res, next) {
 
 function requireRoles(...roles) {
   return (req, res, next) => {
-    const allowed = req.auth.roles.includes("admin") || roles.some((role) => req.auth.roles.includes(role));
+    const allowed = roles.some((role) => req.auth.roles.includes(role));
     if (!allowed) return next(fail(403, "Your account is not permitted to perform this action."));
-    if (req.auth.roles.some((role) => ["admin", "finance", "loans", "management"].includes(role)) &&
-        (!req.auth.mfa_enabled_at || !req.auth.mfa_verified)) {
-      return next(fail(403, "Set up and verify administrator MFA before continuing."));
-    }
     next();
   };
 }
-
 function validEmail(value) {
   const email = String(value || "").trim().toLowerCase();
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw fail(400, "Enter a valid email address.");
@@ -146,12 +210,25 @@ function verifyTotp(secret, token) {
   return totp.validate({ token: String(token || ""), window: 1 }) !== null;
 }
 
-async function createSession(userId, mfaVerified) {
+async function createSession(userId, mfaVerified, expectedCredentials) {
   const token = randomToken();
-  await pool.query(
-    "INSERT INTO sessions(token_hash,user_id,mfa_verified,expires_at) VALUES($1,$2,$3,now()+($4::text||' hours')::interval)",
-    [tokenHash(token), userId, mfaVerified, config.sessionTtlHours]
-  );
+  await transaction(async (client) => {
+    const user = await client.query(
+      `SELECT password_hash,mfa_secret_ciphertext,mfa_enabled_at,status
+       FROM users WHERE id=$1 FOR UPDATE`,
+      [userId]
+    );
+    if (!user.rowCount || user.rows[0].status !== "active" ||
+        user.rows[0].password_hash !== expectedCredentials.passwordHash ||
+        user.rows[0].mfa_secret_ciphertext !== expectedCredentials.mfaSecretCiphertext ||
+        String(user.rows[0].mfa_enabled_at || "") !== String(expectedCredentials.mfaEnabledAt || "")) {
+      throw fail(401, "Email or password is incorrect.");
+    }
+    await client.query(
+      "INSERT INTO sessions(token_hash,user_id,mfa_verified,expires_at) VALUES($1,$2,$3,now()+($4::text||' hours')::interval)",
+      [tokenHash(token), userId, mfaVerified, config.sessionTtlHours]
+    );
+  });
   return token;
 }
 
@@ -210,6 +287,57 @@ app.get("/api/health", asyncRoute(async (req, res) => {
   res.json({ status: "ok" });
 }));
 
+app.post(
+  "/api/auth/membership-applications",
+  asyncRoute(createMembershipRegistrationHandler({
+    signUp: supabaseRuntime.signUp,
+    deleteAuthUser: supabaseRuntime.deleteAuthUser,
+    transaction,
+    checkOrigin
+  }))
+);
+
+// Supabase-native authentication endpoints. Register before the legacy API
+// transition gate; old SQL-session handlers below remain inaccessible.
+const SUPABASE_ACCESS_COOKIE = "samcos_supabase_access";
+const SUPABASE_REFRESH_COOKIE = "samcos_supabase_refresh";
+
+function setSupabaseAuthCookie(res, name, value, maxAge) {
+  const parts = [`${name}=${encodeURIComponent(value)}`, "Path=/api", "SameSite=Strict", "HttpOnly"];
+  if (config.sessionCookieSecure) parts.push("Secure");
+  if (Number.isFinite(maxAge) && maxAge > 0) parts.push(`Max-Age=${Math.floor(maxAge / 1000)}`);
+  res.append("Set-Cookie", parts.join("; "));
+}
+
+function clearSupabaseAuthCookies(res) {
+  for (const name of [SUPABASE_ACCESS_COOKIE, SUPABASE_REFRESH_COOKIE]) {
+    const parts = [`${name}=`, "Path=/api", "SameSite=Strict", "HttpOnly", "Max-Age=0"];
+    if (config.sessionCookieSecure) parts.push("Secure");
+    res.append("Set-Cookie", parts.join("; "));
+  }
+}
+
+const supabaseLoginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+const supabasePasswordResetLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+const supabaseMfaLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
 app.get("/api/auth/csrf", (req, res) => {
   checkOrigin(req);
   const token = randomToken(24);
@@ -217,124 +345,189 @@ app.get("/api/auth/csrf", (req, res) => {
   res.set("Cache-Control", "no-store").json({ csrfToken: token });
 });
 
-app.post("/api/auth/membership-applications", csrf, asyncRoute(async (req, res) => {
-  const fullName = requiredText(req.body.fullName, "Full name", 160);
-  const email = validEmail(req.body.email);
-  const phone = requiredText(req.body.phone, "Phone number", 40);
-  const dateOfBirth = requiredText(req.body.dateOfBirth, "Date of birth", 10);
-  const parsedDateOfBirth = new Date(`${dateOfBirth}T00:00:00.000Z`);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth) || Number.isNaN(parsedDateOfBirth.getTime()) ||
-      parsedDateOfBirth.toISOString().slice(0, 10) !== dateOfBirth || dateOfBirth > new Date().toISOString().slice(0, 10)) {
-    throw fail(400, "Enter a valid date of birth.");
-  }
-  if (req.body.declarationAccepted !== true && req.body.declarationAccepted !== "on") throw fail(400, "Accept the membership declaration before submitting.");
-  const data = { dateOfBirth };
-  for (const [field, label] of [
-    ["gender", "Gender"],
-    ["occupation", "Occupation"],
-    ["nextOfKin", "Next of kin"],
-    ["identificationType", "Identification type"],
-    ["identificationNumber", "Identification number"],
-    ["address", "Residential address"]
-  ]) {
-    data[field] = requiredText(req.body[field], label, 500);
-  }
-  const result = await transaction(async (client) => {
-    const application = await client.query(
-      `INSERT INTO membership_applications(full_name,email,phone,application_data,application_data_ciphertext)
-       VALUES($1,$2,$3,'{}',$4) RETURNING id,reference,status,created_at`,
-      [fullName, email, phone, encryptSecret(JSON.stringify(data), config.encryptionKey)]
-    );
-    await audit(client, req, null, "Membership application submitted", "membership_application", application.rows[0].id);
-    return application;
-  });
-  res.status(201).json({ application: result.rows[0] });
-}));
-
-app.post("/api/auth/accept-invite", csrf, asyncRoute(async (req, res) => {
-  const token = requiredText(req.body.token, "Invite token", 256);
-  const password = String(req.body.password || "");
-  if (password.length < 12 || password.length > 128) throw fail(400, "Password must contain 12 to 128 characters.");
-  const passwordHash = await argon2.hash(password, { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 });
-  await transaction(async (client) => {
-    const invite = await client.query(
-      "SELECT id,user_id FROM account_invites WHERE token_hash=$1 AND used_at IS NULL AND expires_at>now() FOR UPDATE",
-      [tokenHash(token)]
-    );
-    if (!invite.rowCount) throw fail(400, "Invite is invalid, expired or already used.");
-    await client.query("UPDATE users SET password_hash=$1,status='active',updated_at=now() WHERE id=$2", [passwordHash, invite.rows[0].user_id]);
-    await client.query("UPDATE account_invites SET used_at=now() WHERE id=$1", [invite.rows[0].id]);
-    await audit(client, req, invite.rows[0].user_id, "Account activated", "user", invite.rows[0].user_id);
-  });
-  res.status(204).end();
-}));
-
-const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
-app.post("/api/auth/login", csrf, loginLimiter, asyncRoute(async (req, res) => {
+app.post("/api/auth/login", csrf, supabaseLoginLimiter, asyncRoute(async (req, res) => {
+  if (!supabaseRuntime.configured) throw fail(503, "Authentication services are not configured.");
   const email = validEmail(req.body.email);
   const password = String(req.body.password || "");
-  const result = await pool.query(
-    `SELECT u.id,u.password_hash,u.status,u.mfa_secret_ciphertext,u.mfa_enabled_at,
-            array_agg(r.name) FILTER (WHERE r.name IS NOT NULL) AS roles
-       FROM users u LEFT JOIN user_roles ur ON ur.user_id=u.id LEFT JOIN roles r ON r.id=ur.role_id
-      WHERE lower(u.email)=lower($1) GROUP BY u.id`,
-    [email]
-  );
-  if (!result.rowCount || result.rows[0].status !== "active" || !result.rows[0].password_hash ||
-      !(await argon2.verify(result.rows[0].password_hash, password))) {
+  if (!password || password.length > 128) throw fail(400, "Enter your email address and password.");
+
+  const result = await supabaseRuntime.signIn(email, password);
+  const session = result?.data?.session;
+  const user = result?.data?.user || session?.user;
+  if (result?.error || !session?.access_token || !session?.refresh_token || !user?.id) {
+    if (result?.error) {
+      console.warn("[SAMCOS AUTH DIAGNOSTIC]", {
+        name: result.error.name || "unknown",
+        code: result.error.code || "unavailable",
+        status: result.error.status || "unavailable"
+      });
+    } else {
+      console.warn("[SAMCOS AUTH DIAGNOSTIC] Missing session or user data.");
+    }
     throw fail(401, "Email or password is incorrect.");
   }
-  const user = result.rows[0];
-  const privileged = user.roles.some((role) => ["admin", "finance", "loans", "management"].includes(role));
-  if (privileged && user.mfa_enabled_at) {
-    if (!verifyTotp(decryptSecret(user.mfa_secret_ciphertext, config.encryptionKey), req.body.mfaCode)) {
-      throw fail(401, "A valid authenticator code is required.");
-    }
-  }
-  const mfaVerified = !privileged || Boolean(user.mfa_enabled_at);
-  const token = await createSession(user.id, mfaVerified);
-  setCookie(res, sessionCookie, token, { maxAge: sessionAge });
-  res.set("Cache-Control", "no-store").json({
-    user: { id: user.id, email, roles: user.roles },
-    mfaSetupRequired: privileged && !user.mfa_enabled_at
-  });
+
+  const accessAge = Number.isFinite(session.expires_in)
+    ? Math.max(1000, session.expires_in * 1000)
+    : sessionAge;
+  setSupabaseAuthCookie(res, SUPABASE_ACCESS_COOKIE, session.access_token, accessAge);
+  setSupabaseAuthCookie(res, SUPABASE_REFRESH_COOKIE, session.refresh_token, sessionAge);
+  res.set("Cache-Control", "no-store").json({ user: { id: user.id, email: user.email || email } });
 }));
 
-app.get("/api/auth/session", authenticate, (req, res) => {
+app.post("/api/auth/password-reset/complete", csrf, supabasePasswordResetLimiter, asyncRoute(async (req, res) => {
+  if (!supabaseRuntime.configured) {
+    throw fail(503, "Authentication services are not configured.");
+  }
+
+  const accessToken = String(req.body?.accessToken || "");
+  const password = String(req.body?.password || "");
+
+  if (!accessToken || accessToken.length > 8192) {
+    throw fail(400, "The password reset link is invalid or expired. Request a new link.");
+  }
+  if (password.length < 12 || password.length > 128) {
+    throw fail(400, "Choose a password between 12 and 128 characters.");
+  }
+
+  try {
+    await supabaseRuntime.updatePassword(accessToken, password);
+  } catch {
+    throw fail(400, "The password reset link is invalid or expired. Request a new link.");
+  }
+
+  res.set("Cache-Control", "no-store").json({ success: true });
+}));
+
+
+const supabaseMfaHandlers = createSupabaseMfaHandlers({
+  createUserClient: supabaseRuntime.createUserClient || (() => {
+    throw fail(503, "Staff MFA verification is temporarily unavailable.");
+  }),
+  setAuthCookies(res, accessToken, refreshToken, accessAge) {
+    setSupabaseAuthCookie(
+      res,
+      SUPABASE_ACCESS_COOKIE,
+      accessToken,
+      accessAge || sessionAge
+    );
+    setSupabaseAuthCookie(
+      res,
+      SUPABASE_REFRESH_COOKIE,
+      refreshToken,
+      sessionAge
+    );
+  }
+});
+
+app.get(
+  "/api/auth/mfa/status",
+  supabaseRuntime.authenticate,
+  supabaseRuntime.requirePermission("dashboard.view"),
+  asyncRoute(supabaseMfaHandlers.status)
+);
+
+app.post(
+  "/api/auth/mfa/setup",
+  csrf,
+  supabaseMfaLimiter,
+  supabaseRuntime.authenticate,
+  supabaseRuntime.requirePermission("dashboard.view"),
+  asyncRoute(supabaseMfaHandlers.setup)
+);
+
+app.post(
+  "/api/auth/mfa/challenge",
+  csrf,
+  supabaseMfaLimiter,
+  supabaseRuntime.authenticate,
+  supabaseRuntime.requirePermission("dashboard.view"),
+  asyncRoute(supabaseMfaHandlers.challenge)
+);
+
+app.post(
+  "/api/auth/mfa/confirm",
+  csrf,
+  supabaseMfaLimiter,
+  supabaseRuntime.authenticate,
+  supabaseRuntime.requirePermission("dashboard.view"),
+  asyncRoute(supabaseMfaHandlers.confirm)
+);
+
+app.get("/api/auth/session", supabaseRuntime.authenticate, (req, res) => {
   res.set("Cache-Control", "no-store").json({
-    user: { id: req.auth.user_id, email: req.auth.email, roles: req.auth.roles },
-    mfaSetupRequired: req.auth.roles.some((role) => ["admin", "finance", "loans", "management"].includes(role)) && !req.auth.mfa_enabled_at
+    user: { id: req.auth.user_id, email: req.auth.email }
   });
 });
 
-app.post("/api/auth/logout", csrf, authenticate, asyncRoute(async (req, res) => {
-  await pool.query("DELETE FROM sessions WHERE token_hash=$1", [req.sessionTokenHash]);
-  clearCookie(res, sessionCookie);
+app.post("/api/auth/logout", csrf, supabaseRuntime.authenticate, (req, res) => {
+  clearSupabaseAuthCookies(res);
   clearCookie(res, csrfCookie);
-  res.status(204).end();
-}));
+  res.set("Cache-Control", "no-store").status(204).end();
+});
 
-app.post("/api/auth/mfa/setup", csrf, authenticate, asyncRoute(async (req, res) => {
-  if (!req.auth.roles.some((role) => ["admin", "finance", "loans", "management"].includes(role))) throw fail(403, "MFA enrollment is only for staff accounts.");
-  if (req.auth.mfa_enabled_at) throw fail(409, "MFA is already enabled. Contact an administrator to reset it.");
-  const secret = new OTPAuth.Secret({ size: 20 });
-  const totp = new OTPAuth.TOTP({ issuer: "SAMCOS", label: req.auth.email, algorithm: "SHA1", digits: 6, period: 30, secret });
-  await pool.query("UPDATE users SET mfa_secret_ciphertext=$1 WHERE id=$2", [encryptSecret(secret.base32, config.encryptionKey), req.auth.user_id]);
-  res.set("Cache-Control", "no-store").json({ secret: secret.base32, otpauthUrl: totp.toString() });
-}));
+// Supabase-native, read-only portal. Keep this route before the legacy API transition gate.
+app.get("/api/me/portal", supabaseRuntime.authenticate, asyncRoute(createSupabasePortalHandler()));
+// Supabase-native staff administration. No role assignment or permission mutation routes.
 
-app.post("/api/auth/mfa/confirm", csrf, authenticate, asyncRoute(async (req, res) => {
-  const result = await pool.query("SELECT mfa_secret_ciphertext,mfa_enabled_at FROM users WHERE id=$1", [req.auth.user_id]);
-  if (!result.rowCount || !result.rows[0].mfa_secret_ciphertext) throw fail(400, "Start MFA enrollment first.");
-  if (result.rows[0].mfa_enabled_at) throw fail(409, "MFA is already enabled.");
-  if (!verifyTotp(decryptSecret(result.rows[0].mfa_secret_ciphertext, config.encryptionKey), req.body.code)) throw fail(400, "Authenticator code is invalid.");
-  await transaction(async (client) => {
-    await client.query("UPDATE users SET mfa_enabled_at=now() WHERE id=$1", [req.auth.user_id]);
-    await client.query("UPDATE sessions SET mfa_verified=true WHERE token_hash=$1", [req.sessionTokenHash]);
-    await audit(client, req, req.auth.user_id, "MFA enabled", "user", req.auth.user_id);
-  });
-  res.status(204).end();
-}));
+app.get(
+  "/api/admin/staff",
+  supabaseRuntime.authenticate,
+  asyncRoute(createStaffDirectoryHandler({ supabaseRuntime }))
+);
+
+app.get(
+  "/api/admin/staff/audit",
+  supabaseRuntime.authenticate,
+  asyncRoute(createStaffAuditHandler())
+);
+
+app.post(
+  "/api/admin/staff/invitations",
+  csrf,
+  supabaseRuntime.authenticate,
+  asyncRoute(createStaffInvitationHandler({
+    supabaseRuntime,
+    appOrigin: config.appOrigin,
+    pool
+  }))
+);
+
+app.post(
+  "/api/admin/staff/:userId/roles",
+  csrf,
+  supabaseRuntime.authenticate,
+  asyncRoute(createStaffRoleAssignmentHandler({ pool, supabaseRuntime }))
+);
+
+app.delete(
+  "/api/admin/staff/:userId/roles/:roleId",
+  csrf,
+  supabaseRuntime.authenticate,
+  asyncRoute(createStaffRoleRevocationHandler({ pool, supabaseRuntime }))
+);
+
+app.post(
+  "/api/admin/staff/:userId/status",
+  csrf,
+  supabaseRuntime.authenticate,
+  asyncRoute(createStaffAccountStatusHandler({ pool, supabaseRuntime }))
+);
+
+
+app.get(
+  "/api/admin/membership-applications",
+  supabaseRuntime.authenticate,
+  asyncRoute(createMembershipQueueHandler())
+);
+app.post(
+  "/api/admin/membership-applications/:id/decision",
+  csrf,
+  supabaseRuntime.authenticate,
+  asyncRoute(createMembershipDecisionHandler({ pool }))
+);
+
+app.use("/api", createApiTransitionGate());
 
 app.post("/api/admin/invites", csrf, authenticate, requireRoles("admin"), asyncRoute(async (req, res) => {
   const email = validEmail(req.body.email);
@@ -354,45 +547,6 @@ app.post("/api/admin/invites", csrf, authenticate, requireRoles("admin"), asyncR
   res.status(201).json({ ...invitation, invitationToken: token, delivery: "Copy this token once and deliver it through an approved secure channel." });
 }));
 
-app.post("/api/admin/membership-applications/:id/decision", csrf, authenticate, requireRoles("management"), asyncRoute(async (req, res) => {
-  const decision = String(req.body.decision || "");
-  const note = String(req.body.note || "").trim().slice(0, 1000);
-  const verifyPhone = req.body.phoneVerified === true;
-  if (!["Under review", "Awaiting additional information", "Approved", "Rejected"].includes(decision)) throw fail(400, "Choose a valid membership decision.");
-  if (["Rejected", "Awaiting additional information"].includes(decision) && !note) throw fail(400, "A decision reason is required.");
-  const result = await transaction(async (client) => {
-    const appResult = await client.query("SELECT * FROM membership_applications WHERE id=$1 FOR UPDATE", [req.params.id]);
-    if (!appResult.rowCount) throw fail(404, "Membership application not found.");
-    const application = appResult.rows[0];
-    if (["Approved", "Rejected"].includes(application.status)) throw fail(409, "This application already has a final decision.");
-    if (decision === "Approved" && !verifyPhone) throw fail(400, "Verify the applicant's phone number before approval.");
-    const update = await client.query(
-      `UPDATE membership_applications SET status=$1,decision_note=$2,reviewed_by=$3,reviewed_at=now(),
-       phone_verified_at=CASE WHEN $4 THEN now() ELSE phone_verified_at END WHERE id=$5 RETURNING *`,
-      [decision, note, req.auth.user_id, verifyPhone, application.id]
-    );
-    let inviteToken = null;
-    if (decision === "Approved") {
-      const user = await client.query("INSERT INTO users(email,status) VALUES($1,'invited') RETURNING id", [application.email]);
-      const member = await client.query(
-        `INSERT INTO members(user_id,member_number,full_name,phone,email,status,phone_verified_at,profile_ciphertext)
-         VALUES($1,'SAMCOS/'||lpad(nextval('member_number_seq')::text,5,'0'),$2,$3,$4,'active',now(),$5) RETURNING *`,
-        [user.rows[0].id, application.full_name, application.phone, application.email, application.application_data_ciphertext]
-      );
-      await client.query("INSERT INTO user_roles(user_id,role_id,granted_by) SELECT $1,id,$2 FROM roles WHERE name='member'", [user.rows[0].id, req.auth.user_id]);
-      for (const [code, name, classification] of [["3000", "Share capital", "equity"], ["2100", "Member savings payable", "liability"], ["2200", "Solar contributions payable", "liability"], ["1200", "Loans receivable", "asset"]]) {
-        await ledgerAccount(client, code, name, classification, member.rows[0].id);
-      }
-      inviteToken = randomToken();
-      await client.query("INSERT INTO account_invites(user_id,token_hash,expires_at,created_by) VALUES($1,$2,now()+interval '48 hours',$3)", [user.rows[0].id, tokenHash(inviteToken), req.auth.user_id]);
-      await client.query("UPDATE membership_applications SET member_id=$1 WHERE id=$2", [member.rows[0].id, application.id]);
-    }
-    await audit(client, req, req.auth.user_id, `Membership ${decision.toLowerCase()}`, "membership_application", application.id, { note, phoneVerified: verifyPhone });
-    return { application: update.rows[0], inviteToken };
-  });
-  res.json(result);
-}));
-
 app.post("/api/member/payment-notifications", csrf, authenticate, requireRoles("member"), asyncRoute(async (req, res) => {
   const amount = toNairaDecimal(req.body.amount);
   const category = String(req.body.category || "");
@@ -403,14 +557,14 @@ app.post("/api/member/payment-notifications", csrf, authenticate, requireRoles("
   const bank = requiredText(req.body.bank, "Bank name", 120);
   const bankReference = requiredText(req.body.bankReference, "Bank reference", 160);
   let solarGoalId = null;
+  const idempotencyKey = req.get("idempotency-key") || null;
+  if (idempotencyKey && (idempotencyKey.length > 120 || !/^[a-zA-Z0-9._:-]+$/.test(idempotencyKey))) throw fail(400, "Invalid idempotency key.");
+  const member = await memberForUser(pool, req.auth.user_id);
   if (category === "Solar contribution") {
     const goal = await pool.query("SELECT id FROM solar_goals WHERE member_id=$1 AND status='Active' ORDER BY created_at DESC LIMIT 1", [member.id]);
     if (!goal.rowCount) throw fail(409, "Start an approved solar savings goal before notifying a contribution.");
     solarGoalId = goal.rows[0].id;
   }
-  const idempotencyKey = req.get("idempotency-key") || null;
-  if (idempotencyKey && (idempotencyKey.length > 120 || !/^[a-zA-Z0-9._:-]+$/.test(idempotencyKey))) throw fail(400, "Invalid idempotency key.");
-  const member = await memberForUser(pool, req.auth.user_id);
   const result = await transaction(async (client) => {
     const inserted = await client.query(
       `INSERT INTO payment_notifications(member_id,solar_goal_id,category,amount,transfer_date,bank_name,bank_reference,idempotency_key)
@@ -709,88 +863,6 @@ app.post("/api/admin/solar-goals/:id/tracking", csrf, authenticate, requireRoles
   res.json({ goal: result });
 }));
 
-app.get("/api/me/portal", authenticate, asyncRoute(async (req, res) => {
-  const isAdmin = req.auth.roles.includes("admin") || req.auth.roles.some((role) => ["finance", "loans", "management"].includes(role));
-  if (isAdmin && (!req.auth.mfa_enabled_at || !req.auth.mfa_verified)) throw fail(403, "Set up and verify administrator MFA to access the staff portal.");
-  const memberResult = await pool.query("SELECT * FROM members WHERE user_id=$1", [req.auth.user_id]);
-  const member = memberResult.rows[0] || null;
-  const state = { members: [], membershipApplications: [], paymentNotifications: [], loans: [], withdrawalRequests: [], solarGoals: [], transactions: [], auditLog: [] };
-  if (isAdmin) {
-    const [members, applications, payments, loans, withdrawals, solar, auditRows] = await Promise.all([
-      pool.query(isAdmin || req.auth.roles.includes("management") ? `SELECT m.*,
-        coalesce(sum(CASE WHEN la.code='3000' THEN jl.credit-jl.debit ELSE 0 END),0) AS share_capital,
-        coalesce(sum(CASE WHEN la.code='2100' THEN jl.credit-jl.debit ELSE 0 END),0) AS savings,
-        coalesce(sum(CASE WHEN la.code='2200' THEN jl.credit-jl.debit ELSE 0 END),0) AS solar_contributions,
-        coalesce(sum(CASE WHEN la.code='1200' THEN jl.debit-jl.credit ELSE 0 END),0) AS loan_balance
-        FROM members m LEFT JOIN ledger_accounts la ON la.member_id=m.id LEFT JOIN journal_lines jl ON jl.account_id=la.id
-        GROUP BY m.id ORDER BY m.created_at` : "SELECT * FROM members WHERE false"),
-      pool.query(isAdmin || req.auth.roles.includes("management") ? "SELECT * FROM membership_applications ORDER BY created_at DESC" : "SELECT * FROM membership_applications WHERE false"),
-      pool.query(isAdmin || req.auth.roles.includes("finance") ? "SELECT p.*,m.full_name AS member_name,r.reference AS receipt FROM payment_notifications p JOIN members m ON m.id=p.member_id LEFT JOIN receipts r ON r.payment_id=p.id ORDER BY p.created_at DESC" : "SELECT * FROM payment_notifications WHERE false"),
-      pool.query(isAdmin || req.auth.roles.includes("loans") ? "SELECT a.*,m.full_name AS member_name,l.outstanding AS balance FROM loan_applications a JOIN members m ON m.id=a.member_id LEFT JOIN loans l ON l.application_id=a.id ORDER BY a.created_at DESC" : "SELECT * FROM loan_applications WHERE false"),
-      pool.query(isAdmin || req.auth.roles.includes("finance") ? "SELECT w.*,m.full_name AS member_name FROM withdrawal_requests w JOIN members m ON m.id=w.member_id ORDER BY w.created_at DESC" : "SELECT * FROM withdrawal_requests WHERE false"),
-      pool.query(isAdmin || req.auth.roles.includes("management") ? `SELECT g.*,m.full_name AS member_name,p.name AS package_name,p.price AS package_price,
-        (SELECT coalesce(sum(pay.amount),0) FROM payment_notifications pay WHERE pay.solar_goal_id=g.id AND pay.category='Solar contribution' AND pay.status='Verified') AS verified_contributions
-        FROM solar_goals g JOIN members m ON m.id=g.member_id JOIN solar_products p ON p.id=g.product_id ORDER BY g.created_at DESC` : "SELECT * FROM solar_goals WHERE false"),
-      pool.query(isAdmin ? "SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 100" : "SELECT * FROM audit_logs WHERE false")
-    ]);
-    state.members = (isAdmin || req.auth.roles.includes("management") ? members.rows : []).map((row) => ({ id: row.id, fullName: row.full_name, memberNumber: row.member_number, status: row.status, phone: row.phone, email: row.email, shares: null, shareCapital: Number(row.share_capital), savings: Number(row.savings), solarContributions: Number(row.solar_contributions), loanBalance: Number(row.loan_balance) }));
-    state.membershipApplications = applications.rows.map((row) => ({
-      id: row.id, reference: row.reference, fullName: row.full_name, phone: row.phone, email: row.email, status: row.status,
-      phoneVerified: Boolean(row.phone_verified_at), decisionNote: row.decision_note,
-      ...JSON.parse(decryptSecret(row.application_data_ciphertext, config.encryptionKey))
-    }));
-    state.paymentNotifications = payments.rows.map((row) => ({ id: row.id, reference: row.reference, memberId: row.member_id, memberName: row.member_name, category: row.category, amount: Number(row.amount), transferDate: row.transfer_date, bank: row.bank_name, bankReference: row.bank_reference, evidenceName: row.evidence_filename, status: row.status, verificationNote: row.verification_note, clearedDate: row.cleared_date, receipt: row.receipt }));
-    state.loans = loans.rows.map((row) => ({ id: row.id, reference: row.reference, memberId: row.member_id, memberName: row.member_name, type: row.loan_type, amount: Number(row.requested_amount), termMonths: row.term_months, purpose: row.purpose, guarantor: row.guarantor, status: row.status === "Disbursed" ? "Active repayment" : row.status, balance: Number(row.balance || 0), repayments: [], schedule: [] }));
-    state.withdrawalRequests = withdrawals.rows.map((row) => ({ id: row.id, reference: row.reference, memberId: row.member_id, memberName: row.member_name, amount: Number(row.amount), reason: row.reason, status: row.status, reviewNote: row.review_note }));
-    state.solarGoals = solar.rows.map((row) => ({ id: row.id, memberId: row.member_id, memberName: row.member_name, packageId: row.product_id, packageName: row.package_name, packagePrice: Number(row.package_price), verifiedContributions: Number(row.verified_contributions), status: row.status, allocationStatus: row.allocation_status, allocationNote: row.allocation_note, deliveryStatus: row.delivery_status, installationStatus: row.installation_status }));
-    state.auditLog = auditRows.rows.map((row) => ({ id: row.id, action: row.action, recordType: row.record_type, recordId: row.record_id, details: row.details, at: row.created_at }));
-  } else {
-    if (!member || member.status !== "active") throw fail(403, "An active member account is required.");
-    const [accountRows, payments, loans, withdrawals, goals, transactions] = await Promise.all([
-      pool.query(`SELECT la.code,coalesce(sum(jl.debit),0) debit,coalesce(sum(jl.credit),0) credit
-        FROM ledger_accounts la LEFT JOIN journal_lines jl ON jl.account_id=la.id WHERE la.member_id=$1 GROUP BY la.code`, [member.id]),
-      pool.query("SELECT p.*,r.reference AS receipt FROM payment_notifications p LEFT JOIN receipts r ON r.payment_id=p.id WHERE p.member_id=$1 ORDER BY p.created_at DESC", [member.id]),
-      pool.query("SELECT a.*,l.outstanding AS balance FROM loan_applications a LEFT JOIN loans l ON l.application_id=a.id WHERE a.member_id=$1 ORDER BY a.created_at DESC", [member.id]),
-      pool.query("SELECT * FROM withdrawal_requests WHERE member_id=$1 ORDER BY created_at DESC", [member.id]),
-      pool.query(`SELECT g.*,p.name AS package_name,p.price AS package_price,
-        (SELECT coalesce(sum(pay.amount),0) FROM payment_notifications pay WHERE pay.solar_goal_id=g.id AND pay.category='Solar contribution' AND pay.status='Verified') AS verified_contributions
-        FROM solar_goals g JOIN solar_products p ON p.id=g.product_id WHERE g.member_id=$1 ORDER BY g.created_at DESC`, [member.id]),
-      pool.query(`SELECT j.source_type,j.source_id,j.reference,j.description,j.created_at,
-        greatest(jl.debit,jl.credit) AS amount,la.code,p.reference AS payment_reference,r.reference AS receipt
-        FROM journal_lines jl JOIN ledger_accounts la ON la.id=jl.account_id JOIN journals j ON j.id=jl.journal_id
-        LEFT JOIN payment_notifications p ON p.id=j.source_id LEFT JOIN receipts r ON r.payment_id=p.id
-        WHERE la.member_id=$1 ORDER BY j.created_at DESC`, [member.id])
-    ]);
-    const accounts = Object.fromEntries(accountRows.rows.map((row) => [row.code, { debit: Number(row.debit), credit: Number(row.credit) }]));
-    const getBal = (code, normal = "credit") => normal === "credit" ? (accounts[code]?.credit || 0) - (accounts[code]?.debit || 0) : (accounts[code]?.debit || 0) - (accounts[code]?.credit || 0);
-    state.members = [{ id: member.id, fullName: member.full_name, memberNumber: member.member_number, status: member.status, phone: member.phone, email: member.email, shares: null, shareCapital: getBal("3000"), savings: getBal("2100"), solarContributions: getBal("2200"), loanBalance: getBal("1200", "debit") }];
-    state.paymentNotifications = payments.rows.map((row) => ({ id: row.id, reference: row.reference, memberId: row.member_id, memberName: member.full_name, category: row.category, amount: Number(row.amount), transferDate: row.transfer_date, bank: row.bank_name, bankReference: row.bank_reference, status: row.status, verificationNote: row.verification_note, receipt: row.receipt }));
-    state.transactions = transactions.rows.map((row) => ({
-      reference: row.payment_reference || row.reference, memberId: member.id,
-      category: row.source_type === "payment" ? payments.rows.find((item) => item.id === row.source_id)?.category || row.description :
-        row.source_type === "withdrawal" ? "Savings withdrawal" :
-        row.source_type === "loan_disbursement" ? "Loan disbursement" : row.description,
-      amount: Number(row.amount), status: "Verified", date: row.created_at, receipt: row.receipt || ""
-    }));
-    state.loans = loans.rows.map((row) => ({ id: row.id, reference: row.reference, memberId: row.member_id, memberName: member.full_name, type: row.loan_type, amount: Number(row.requested_amount), termMonths: row.term_months, purpose: row.purpose, guarantor: row.guarantor, status: row.status === "Disbursed" ? "Active repayment" : row.status, balance: Number(row.balance || 0), repayments: [], schedule: [] }));
-    state.withdrawalRequests = withdrawals.rows.map((row) => ({ id: row.id, reference: row.reference, memberId: row.member_id, memberName: member.full_name, amount: Number(row.amount), reason: row.reason, status: row.status, reviewNote: row.review_note }));
-    state.solarGoals = goals.rows.map((row) => ({ id: row.id, memberId: row.member_id, packageId: row.product_id, packageName: row.package_name, packagePrice: Number(row.package_price), verifiedContributions: Number(row.verified_contributions), status: row.status, allocationStatus: row.allocation_status, allocationNote: row.allocation_note, deliveryStatus: row.delivery_status, installationStatus: row.installation_status }));
-    state.transactions = transactions.rows.map((row) => ({
-      reference: row.payment_reference || row.reference, memberId: member.id,
-      category: row.source_type === "payment" ? payments.rows.find((item) => item.id === row.source_id)?.category || row.description :
-        row.source_type === "withdrawal" ? "Savings withdrawal" :
-        row.source_type === "loan_disbursement" ? "Loan disbursement" : row.description,
-      amount: Number(row.amount), status: "Verified", date: row.created_at, receipt: row.receipt || ""
-    }));
-  }
-  const memberProfile = member ? {
-    id: member.id, user_id: member.user_id, full_name: member.full_name, member_number: member.member_number,
-    status: member.status, phone: member.phone, email: member.email,
-    ...(member.profile_ciphertext ? JSON.parse(decryptSecret(member.profile_ciphertext, config.encryptionKey)) : {})
-  } : null;
-  res.set("Cache-Control", "no-store").json({ user: { id: req.auth.user_id, email: req.auth.email, roles: req.auth.roles }, member: memberProfile, state });
-}));
-
 app.use("/api", (req, res, next) => next(fail(404, "API route not found.")));
 
 if (process.env.SERVE_STATIC !== "false") {
@@ -818,4 +890,4 @@ if (require.main === module) {
   process.on("SIGINT", shutdown);
 }
 
-module.exports = { app, pool };
+module.exports = { app, pool, supabaseRuntime };

@@ -1,4 +1,6 @@
 const { Pool } = require("pg");
+const fs = require("node:fs");
+const path = require("node:path");
 const { readConfig } = require("./config");
 
 const config = readConfig();
@@ -6,7 +8,10 @@ if (!config.databaseUrl) throw new Error("DATABASE_URL is required before starti
 
 const pool = new Pool({
   connectionString: config.databaseUrl,
-  ssl: config.databaseSsl ? { rejectUnauthorized: true } : false,
+  ssl: config.databaseSsl ? {
+    rejectUnauthorized: true,
+    ca: fs.readFileSync(path.join(__dirname, "prod-ca-2021.crt"), "utf8")
+  } : false,
   max: 10,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000

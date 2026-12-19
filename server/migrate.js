@@ -1,11 +1,19 @@
-const fs = require("node:fs");
+﻿const fs = require("node:fs");
 const path = require("node:path");
 const { Pool } = require("pg");
 const { readConfig } = require("./config");
 const config = readConfig();
 const connectionString = process.env.MIGRATIONS_DATABASE_URL || config.databaseUrl;
 if (!connectionString) throw new Error("MIGRATIONS_DATABASE_URL or DATABASE_URL is required.");
-const pool = new Pool({ connectionString, ssl: config.databaseSsl ? { rejectUnauthorized: true } : false });
+
+const ssl = config.databaseSsl
+  ? {
+      rejectUnauthorized: true,
+      ca: fs.readFileSync(path.join(__dirname, "prod-ca-2021.crt"), "utf8")
+    }
+  : false;
+
+const pool = new Pool({ connectionString, ssl });
 
 async function transaction(callback) {
   const client = await pool.connect();

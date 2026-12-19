@@ -313,6 +313,7 @@ function membershipModal() {
               <div class="field full"><label>Full name</label><input name="fullName" placeholder="Enter your full name" required></div>
               <div class="field"><label>Phone number</label><input name="phone" type="tel" placeholder="+234" required></div>
               <div class="field"><label>Email address</label><input name="email" type="email" placeholder="you@example.com" required></div>
+              <div class="field"><label>Create password (12+ characters)</label><input name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></div>
               <div class="field"><label>Date of birth</label><input name="dateOfBirth" type="date" required></div>
               <div class="field"><label>Gender</label><select name="gender" required><option value="">Select</option><option>Female</option><option>Male</option><option>Prefer not to say</option></select></div>
               <div class="field"><label>Occupation</label><input name="occupation" required></div>
@@ -336,8 +337,8 @@ function membershipModal() {
     const values=Object.fromEntries(new FormData(form).entries());
     delete values[""];
     try {
-      const {application}=await window.SAMCOSAuth.submitMembership(values);
-      modalRoot.innerHTML = `<div class="modal-backdrop"><div class="modal" style="width:min(460px,100%)"><div class="modal-header"><h3>Application submitted</h3><button class="modal-close" data-action="close">×</button></div><div class="modal-body loan-confirmation"><div class="confirmation-icon">✓</div><h3>Your application reference</h3><p><strong>${escapeHtml(application.reference)}</strong></p><span class="status">Submitted · awaiting review</span><p class="form-note">Membership is not active until an authorised officer verifies your phone and approves the application. Do not send funds or identity documents until SAMCOS provides verified instructions.</p><button class="btn btn-primary btn-wide" data-action="close">Done</button></div></div></div>`;
+      const {application,emailConfirmationRequired}=await window.SAMCOSAuth.submitMembership(values);
+      modalRoot.innerHTML = `<div class="modal-backdrop"><div class="modal" style="width:min(460px,100%)"><div class="modal-header"><h3>Application submitted</h3><button class="modal-close" data-action="close">×</button></div><div class="modal-body loan-confirmation"><div class="confirmation-icon">✓</div><h3>Your application reference</h3><p><strong>${escapeHtml(application.application_reference)}</strong></p><span class="status">Submitted · awaiting review</span><p class="form-note">${emailConfirmationRequired ? "Check your email for the Supabase account confirmation link. " : ""}Membership is not active until an authorised officer completes the required verification and approves the application. Do not send funds or identity documents until SAMCOS provides verified instructions.</p><button class="btn btn-primary btn-wide" data-action="close">Done</button></div></div></div>`;
     } catch (error) {
       showActionError(error.message);
       return;

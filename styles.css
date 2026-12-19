@@ -1,4 +1,4 @@
-:root {
+﻿:root {
   --green-950: #0b3028;
   --green-900: #123f35;
   --green-800: #1b5545;
@@ -211,7 +211,7 @@ section { padding:82px 0; }
 .intro-copy p { color:var(--muted); line-height:1.75; }
 .check-list { list-style:none; padding:0; margin:22px 0 28px; display:grid; gap:12px; }
 .check-list li { display:flex; gap:10px; align-items:center; font-weight:650; }
-.check-list li:before { content:"✓"; width:24px; height:24px; border-radius:50%; background:var(--green-100); color:var(--green-700); display:grid; place-items:center; font-size:12px; flex:none; }
+.check-list li:before { content:"âœ“"; width:24px; height:24px; border-radius:50%; background:var(--green-100); color:var(--green-700); display:grid; place-items:center; font-size:12px; flex:none; }
 
 .services { background:#eef3ec; }
 .service-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:18px; }
@@ -268,7 +268,7 @@ section { padding:82px 0; }
   width:min(760px,100%); max-height:calc(100vh - 40px); overflow:auto;
   background:white; border-radius:16px; box-shadow:0 30px 80px rgba(0,0,0,.28);
 }
-.modal-header { height:72px; display:flex; align-items:center; justify-contentspace-between; padding:0 24px; border-bottom:1px solid var(--line); }
+.modal-header { height:72px; display:flex; align-items:center; justify-content:space-between; padding:0 24px; border-bottom:1px solid var(--line); }
 .modal-header h3 { margin:0; color:var(--green-950); }
 .modal-close { width:36px; height:36px; border:1px solid var(--line); border-radius:50%; background:white; color:var(--muted); margin-left:auto; }
 .modal-body { padding:24px; }
@@ -308,7 +308,7 @@ section { padding:82px 0; }
 .side-icon { width:28px; text-align:center; opacity:.9; }
 .sidebar-bottom { position:absolute; left:16px; right:16px; bottom:18px; }
 .portal-main { min-width:0; }
-.portal-header { height:76px; background:white; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-contentspace-between; padding:0 32px; }
+.portal-header { height:76px; background:white; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; padding:0 32px; }
 .portal-header h2 { margin:0; font-size:20px; }
 .portal-header-actions { display:flex; align-items:center; gap:12px; margin-left:auto; }
 .avatar { width:38px; height:38px; border-radius:50%; background:var(--green-100); color:var(--green-900); display:grid; place-items:center; font-weight:800; }
@@ -323,7 +323,7 @@ section { padding:82px 0; }
 .stat-card small { color:var(--green-700); font-size:11px; }
 .portal-grid { display:grid; grid-template-columns:1.4fr .8fr; gap:16px; }
 .panel { background:white; border:1px solid var(--line); border-radius:11px; padding:20px; }
-.panel-header { display:flex; justify-contentspace-between; align-items:center; margin-bottom:14px; }
+.panel-header { display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; }
 .panel-header h3 { margin:0; font-size:16px; }
 .table { width:100%; border-collapse:collapse; font-size:13px; }
 .table th { color:var(--muted); text-align:left; font-size:11px; border-bottom:1px solid var(--line); padding:8px 6px; }
@@ -354,6 +354,7 @@ section { padding:82px 0; }
 .solar-plan-record { padding:18px 0; border-bottom:1px solid var(--line); }
 .solar-plan-record:last-of-type { border-bottom:0; }
 .action-error { color:#8d2e27; background:#f9eae8; border:1px solid #e8c1bc; border-radius:8px; padding:11px 12px; font-size:13px; }
+.portal-mobile-nav { display:none; }
 
 @media (max-width: 980px) {
   .nav { display:none; }
@@ -423,6 +424,35 @@ section { padding:82px 0; }
   .solar-plan-art { width:60px; height:60px; font-size:28px; }
   .app-shell { display:block; }
   .sidebar { display:none; }
+  .portal-mobile-nav {
+    display:flex;
+    gap:8px;
+    overflow-x:auto;
+    overscroll-behavior-x:contain;
+    padding:12px 16px 4px;
+    scrollbar-width:thin;
+  }
+  .portal-mobile-link {
+    flex:0 0 auto;
+    min-height:44px;
+    padding:9px 14px;
+    border:1px solid var(--line);
+    border-radius:999px;
+    background:white;
+    color:var(--green-900);
+    font-size:13px;
+    font-weight:750;
+    white-space:nowrap;
+  }
+  .portal-mobile-link.active {
+    border-color:var(--green-900);
+    background:var(--green-900);
+    color:white;
+  }
+  .portal-mobile-link:focus-visible {
+    outline:3px solid var(--gold);
+    outline-offset:2px;
+  }
   .portal-header { height:64px; padding:0 16px; }
   .portal-content { padding:18px 16px; }
   .portal-section-title { padding:18px 16px 0; align-items:flex-start; flex-direction:column; }
@@ -433,4 +463,147 @@ section { padding:82px 0; }
   .stats-grid { grid-template-columns:1fr 1fr; }
   .stat-card strong { font-size:19px; }
   .portal-grid { grid-template-columns:1fr; }
+}
+
+/* SAMCOS Supabase staff administration */
+#samcos-staff-admin-panel {
+  margin: 28px 0;
+  display: grid;
+  gap: 18px;
+  color: var(--text, inherit);
+}
+.samcos-staff-admin-heading,
+.samcos-staff-invite-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.samcos-staff-admin-heading h2,
+.samcos-staff-card h3 {
+  margin: 0 0 8px;
+}
+.samcos-staff-card {
+  padding: 20px;
+  border: 1px solid var(--border, #dedede);
+  border-radius: 12px;
+  background: var(--surface, #fff);
+  min-width: 0;
+}
+.samcos-staff-card p,
+.samcos-staff-admin-heading p {
+  margin: 6px 0 14px;
+  color: var(--muted, #666);
+}
+.samcos-staff-card label {
+  display: block;
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+.samcos-staff-invite-row input {
+  flex: 1 1 240px;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid var(--border, #ccc);
+  border-radius: 8px;
+}
+.samcos-staff-invite-row button,
+.samcos-staff-admin-heading button {
+  padding: 11px 16px;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.samcos-staff-invite-row button:disabled {
+  opacity: .55;
+  cursor: wait;
+}
+.samcos-staff-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+.samcos-staff-card table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 520px;
+}
+.samcos-staff-card th,
+.samcos-staff-card td {
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--border, #e5e5e5);
+  text-align: left;
+  vertical-align: top;
+}
+.samcos-staff-status {
+  min-height: 1.3em;
+  margin-bottom: 0 !important;
+}
+.samcos-staff-status.error {
+  color: #b42318;
+}
+@media (max-width: 640px) {
+  .samcos-staff-card { padding: 14px; }
+  .samcos-staff-invite-row { align-items: stretch; }
+  .samcos-staff-invite-row button { width: 100%; }
+}
+
+/* Live SAMCOS membership review workspace */
+.membership-review-details {
+  min-width: 260px;
+  max-width: 520px;
+  padding: 12px 0;
+}
+.membership-review-details p {
+  margin: 7px 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.membership-review-details label {
+  display: block;
+  margin: 12px 0 6px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.membership-review-details textarea {
+  width: 100%;
+  min-height: 65px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+}
+.membership-review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 10px;
+}
+.membership-review-actions button:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+.portal-experience-nav {
+  display: flex;
+  gap: 8px;
+  padding: 12px 24px 0;
+  background: #fff;
+}
+.portal-experience-link {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--green-900);
+  padding: 8px 14px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.portal-experience-link.active {
+  background: var(--green-900);
+  border-color: var(--green-900);
+  color: #fff;
+}
+@media (max-width: 640px) {
+  .portal-experience-nav { padding: 10px 16px 0; }
+  .membership-review-details { min-width: 220px; }
 }
